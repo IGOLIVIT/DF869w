@@ -20,6 +20,7 @@ struct DocLoomTabView: View {
     @State private var showFolder = false
     @State private var selectedFolder: Folder?
     @State private var savedDocumentForOCR: Document?
+    @State private var showCameraDeniedAlert = false
     @Query private var prefsList: [AppPreferences]
 
     private var prefs: AppPreferences? { prefsList.first }
@@ -30,8 +31,8 @@ struct DocLoomTabView: View {
             LibraryView(
                 modelContext: modelContext,
                 selectedTab: $selectedTab,
-                onScan: { showScanner = true },
-                onImportPhotos: { showPhotoPicker = true },
+                onScan: { requestCameraAndShowScanner() },
+                onImportPhotos: { requestPhotoLibraryAndShowPicker() },
                 onOpenDocument: { openDocument($0, pageIndex: nil, highlight: nil) },
                 onOpenFolder: { selectedFolder = $0; showFolder = true }
             )
@@ -39,8 +40,8 @@ struct DocLoomTabView: View {
             .tabItem { Label("Library", systemImage: "folder") }
 
             ScanView(
-                onScanTapped: { showScanner = true },
-                onImportPhotos: { showPhotoPicker = true }
+                onScanTapped: { requestCameraAndShowScanner() },
+                onImportPhotos: { requestPhotoLibraryAndShowPicker() }
             )
             .tag(1)
             .tabItem { Label("Scan", systemImage: "doc.viewfinder") }
@@ -57,6 +58,14 @@ struct DocLoomTabView: View {
         }
         .sheet(isPresented: $showScanner) {
             scannerSheet
+        }
+        .alert("Доступ к камере", isPresented: $showCameraDeniedAlert) {
+            Button("Открыть настройки") {
+                CameraPermissionService().openSettings()
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Для сканирования документов необходим доступ к камере. Включите его в настройках.")
         }
         .sheet(isPresented: $showPhotoPicker) {
             PhotoPickerSheet(onPick: { images in
@@ -99,9 +108,33 @@ struct DocLoomTabView: View {
                 FolderDocumentsView(
                     folder: folder,
                     onOpenDocument: { openDocument($0, pageIndex: nil, highlight: nil) },
-                    onScan: { showFolder = false; showScanner = true }
+                    onScan: { showFolder = false; requestCameraAndShowScanner() }
                 )
             }
+        }
+    }
+
+    private func requestCameraAndShowScanner() {
+        let service = CameraPermissionService()
+        service.requestAccess { granted in
+            if granted {
+                showScanner = true
+            } else {
+                showCameraDeniedAlert = true
+            }
+        }
+    }
+
+    private func requestPhotoLibraryAndShowPicker() {
+        let service = PhotoLibraryPermissionService()
+        if service.status == .authorized || service.status == .limited {
+            showPhotoPicker = true
+        } else if service.status == .notDetermined {
+            service.requestAccess { granted in
+                showPhotoPicker = true
+            }
+        } else {
+            showPhotoPicker = true
         }
     }
 
@@ -192,9 +225,12 @@ import VisionKit
 final class VNDocumentCameraViewControllerBridge: UIViewController {
     var onScanned: (([UIImage]) -> Void)?
     var onCancel: (() -> Void)?
+    private var hasPresentedScanner = false
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        guard !hasPresentedScanner else { return }
+        hasPresentedScanner = true
         guard VNDocumentCameraViewController.isSupported else {
             onCancel?()
             return
